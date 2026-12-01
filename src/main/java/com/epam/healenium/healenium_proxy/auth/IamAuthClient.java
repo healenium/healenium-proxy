@@ -136,7 +136,7 @@ public class IamAuthClient {
                         UUID tenantId = UUID.fromString(tenantIdObj.toString());
                         UUID keyId = map.get("keyId") != null ? UUID.fromString(map.get("keyId").toString()) : null;
                         String role = map.get("role") != null ? map.get("role").toString() : defaultRole;
-                        // cacheSeconds is present only for a personal key; the entry lives for the smaller of it and the TTL
+                        // every key carries cacheSeconds; the entry lives for the smaller of it and the TTL
                         Instant expiresAt = map.get("cacheSeconds") != null
                                 ? clock.instant().plusSeconds(Long.parseLong(map.get("cacheSeconds").toString()))
                                 : null;
