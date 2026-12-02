@@ -45,6 +45,10 @@ public class TenantAuthGlobalFilter implements GlobalFilter, Ordered {
 
         String path = normalizePath(exchange.getRequest().getURI().getPath());
 
+        if (isAmbiguousPath(path)) {
+            log.warn("Refused a Healenium path with path parameters or dot segments: {}", path);
+            return reject(exchange, HttpStatus.NOT_FOUND);
+        }
         if (isNotServedHere(path)) {
             log.debug("Not served on the CI/CD port: {}", path);
             return reject(exchange, HttpStatus.NOT_FOUND);
@@ -92,6 +96,41 @@ public class TenantAuthGlobalFilter implements GlobalFilter, Ordered {
     private static Mono<Void> reject(ServerWebExchange exchange, HttpStatus status) {
         exchange.getResponse().setStatusCode(status);
         return exchange.getResponse().setComplete();
+    }
+
+    /**
+     * A path that the gateway route and this filter would read differently. The route ignores path
+     * parameters ({@code /healenium;x=1/a} matches {@code /healenium/**}), so a request like that would
+     * reach the backend while the checks above see a path that is not a backend path and let it pass with
+     * no key and with the caller's own {@code Healenium-Tenant-Id}. Dot segments could climb out of the
+     * one path with a variable segment in {@link SdkEndpoints}. Both are refused when, read without the
+     * parameters, the path is a Healenium path. Other paths (WebDriver) are not touched.
+     */
+    static boolean isAmbiguousPath(String path) {
+        String withoutParameters = withoutPathParameters(path);
+        if (!isBackendDataPath(withoutParameters) && !isNotServedHere(withoutParameters)) {
+            return false;
+        }
+        if (!withoutParameters.equals(path)) {
+            return true;
+        }
+        for (String segment : path.split("/", -1)) {
+            if (segment.equals(".") || segment.equals("..")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String withoutPathParameters(String path) {
+        String[] segments = path.split("/", -1);
+        for (int i = 0; i < segments.length; i++) {
+            int semicolon = segments[i].indexOf(';');
+            if (semicolon >= 0) {
+                segments[i] = segments[i].substring(0, semicolon);
+            }
+        }
+        return String.join("/", segments);
     }
 
     /** IAM paths moved to hlm-iam, and proxy management paths that have no controller here. */

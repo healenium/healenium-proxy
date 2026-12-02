@@ -98,6 +98,58 @@ class TenantAuthGlobalFilterTest {
         assertBackend404(MockServerHttpRequest.get("/screenshots/abc/shot.png"));
     }
 
+    /**
+     * F-1: the gateway route ignores path parameters, so {@code /healenium;x=1/...} reaches the backend. It must
+     * not slip past the checks as "not a backend path", with the caller's own tenant header.
+     */
+    @Test
+    void pathParametersOnAHealeniumPath_answer404_withOrWithoutAKey_andNeverReachTheChain() {
+        for (String path : new String[] {
+                "/healenium;x=1/integration/vcs/active",
+                "/healenium/integration;x=1/vcs/active",
+                "/healenium/integration/vcs/active;x=1",
+                "/healenium/elements;x=1",
+                "/healenium-ai;x=1/selectors/xpath",
+                "/screenshots;x=1/abc/shot.png",
+                "/healenium-iam;x=1/users/me",
+                "/healenium/report/init/s1;x=1"}) {
+            for (boolean withKey : new boolean[] {false, true}) {
+                MockServerHttpRequest.BaseBuilder<?> request = MockServerHttpRequest.get(path)
+                        .header("Healenium-Tenant-Id", UUID.randomUUID().toString());
+                if (withKey) {
+                    request.header("X-Api-Key", KEY);
+                }
+                MockServerWebExchange exchange = MockServerWebExchange.from(request.build());
+
+                StepVerifier.create(filter.filter(exchange, chain)).verifyComplete();
+
+                assertEquals(HttpStatus.NOT_FOUND, exchange.getResponse().getStatusCode(), path);
+            }
+        }
+        verifyNoInteractions(iamAuthClient, chain);
+    }
+
+    @Test
+    void dotSegmentsOnAHealeniumPath_answer404_soTheSessionIdSegmentCannotClimb() {
+        // A URI built as the server receives it: the template overloads would encode the percent sign again.
+        assertBackend404(MockServerHttpRequest.method(org.springframework.http.HttpMethod.POST,
+                java.net.URI.create("/healenium/report/init/%2e%2e")));
+        assertBackend404(MockServerHttpRequest.post("/healenium/report/init/.."));
+        assertBackend404(MockServerHttpRequest.get("/healenium/./elements"));
+        verifyNoInteractions(iamAuthClient, chain);
+    }
+
+    @Test
+    void pathParametersOnAWebDriverPath_stillPassThrough() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/wd/hub/status;x=1").build());
+        when(chain.filter(any())).thenReturn(Mono.empty());
+
+        StepVerifier.create(filter.filter(exchange, chain)).verifyComplete();
+
+        verify(chain).filter(exchange);
+        verifyNoInteractions(iamAuthClient);
+    }
+
     @Test
     void sdkPath_withoutAKey_answers401() {
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/healenium/elements").build());
