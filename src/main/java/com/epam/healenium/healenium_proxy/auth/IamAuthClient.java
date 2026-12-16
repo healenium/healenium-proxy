@@ -30,7 +30,7 @@ public class IamAuthClient {
     private final WebClient webClient;
     private final Cache<String, CachedAuthResult> authCache;
     private final Clock clock;
-    /** Shared secret sent to hlm-iam's internal endpoint; blank means none is sent. Never logged. */
+    /** Shared secret sent to hlm-iam's internal endpoint. Required; never logged. */
     private final String internalSecret;
 
     public record CachedAuthResult(UUID tenantId, UUID keyId, String role, String status, Instant expiresAt) {}
@@ -40,20 +40,8 @@ public class IamAuthClient {
                          @Value("${proxy.iam.url:http://healenium-iam:7070}") String iamUrl,
                          @Value("${proxy.iam.cache-ttl-seconds:300}") int cacheTtlSeconds,
                          @Value("${proxy.iam.cache-max-size:10000}") int cacheMaxSize,
-                         @Value("${proxy.iam.internal-secret:}") String internalSecret) {
+                         @Value("${proxy.iam.internal-secret}") String internalSecret) {
         this(webClientBuilder, iamUrl, cacheTtlSeconds, cacheMaxSize, Clock.systemUTC(), internalSecret);
-    }
-
-    IamAuthClient(WebClient.Builder webClientBuilder, String iamUrl, int cacheTtlSeconds, int cacheMaxSize) {
-        this(webClientBuilder, iamUrl, cacheTtlSeconds, cacheMaxSize, Clock.systemUTC(), "");
-    }
-
-    IamAuthClient(WebClient.Builder webClientBuilder,
-                  String iamUrl,
-                  int cacheTtlSeconds,
-                  int cacheMaxSize,
-                  Clock clock) {
-        this(webClientBuilder, iamUrl, cacheTtlSeconds, cacheMaxSize, clock, "");
     }
 
     IamAuthClient(WebClient.Builder webClientBuilder,
@@ -62,9 +50,12 @@ public class IamAuthClient {
                   int cacheMaxSize,
                   Clock clock,
                   String internalSecret) {
+        if (internalSecret == null || internalSecret.isBlank()) {
+            throw new IllegalStateException("proxy.iam.internal-secret (IAM_INTERNAL_SECRET) is not set");
+        }
         this.webClient = webClientBuilder.baseUrl(iamUrl).build();
         this.clock = clock;
-        this.internalSecret = internalSecret == null ? "" : internalSecret.trim();
+        this.internalSecret = internalSecret.trim();
         long defaultTtlNanos = Duration.ofSeconds(Math.max(0, cacheTtlSeconds)).toNanos();
         this.authCache = Caffeine.newBuilder()
                 .ticker(() -> {
@@ -143,11 +134,7 @@ public class IamAuthClient {
 
         return webClient.post()
                 .uri("/internal/auth/validate")
-                .headers(headers -> {
-                    if (!internalSecret.isEmpty()) {
-                        headers.set(INTERNAL_SECRET_HEADER, internalSecret);
-                    }
-                })
+                .header(INTERNAL_SECRET_HEADER, internalSecret)
                 .contentType(MediaType.APPLICATION_JSON)
                 .bodyValue(Map.of(payloadKey, rawValue))
                 .retrieve()

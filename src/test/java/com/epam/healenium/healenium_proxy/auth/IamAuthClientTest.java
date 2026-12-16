@@ -21,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 class IamAuthClientTest {
 
+    private static final String SECRET = "test-internal-secret-0123456789abcdef";
+
     private MockWebServer mockWebServer;
     private IamAuthClient iamAuthClient;
 
@@ -30,7 +32,7 @@ class IamAuthClientTest {
         mockWebServer.start();
 
         String baseUrl = mockWebServer.url("/").toString();
-        iamAuthClient = new IamAuthClient(WebClient.builder(), baseUrl, 300, 1000);
+        iamAuthClient = new IamAuthClient(WebClient.builder(), baseUrl, 300, 1000, SECRET);
     }
 
     @AfterEach
@@ -99,7 +101,7 @@ class IamAuthClientTest {
     @Test
     void personalKey_isCachedForTheSmallerOfCacheSecondsAndTheProxyTtl() {
         MutableClock clock = new MutableClock();
-        IamAuthClient client = new IamAuthClient(WebClient.builder(), mockWebServer.url("/").toString(), 300, 1000, clock);
+        IamAuthClient client = new IamAuthClient(WebClient.builder(), mockWebServer.url("/").toString(), 300, 1000, clock, SECRET);
         enqueueValid(UUID.randomUUID(), UUID.randomUUID(), 60);
         enqueueValid(UUID.randomUUID(), UUID.randomUUID(), 60);
 
@@ -116,7 +118,7 @@ class IamAuthClientTest {
     @Test
     void personalKey_withCacheSecondsAboveTheProxyTtl_isCachedForTheProxyTtl() {
         MutableClock clock = new MutableClock();
-        IamAuthClient client = new IamAuthClient(WebClient.builder(), mockWebServer.url("/").toString(), 300, 1000, clock);
+        IamAuthClient client = new IamAuthClient(WebClient.builder(), mockWebServer.url("/").toString(), 300, 1000, clock, SECRET);
         enqueueValid(UUID.randomUUID(), UUID.randomUUID(), 600);
         enqueueValid(UUID.randomUUID(), UUID.randomUUID(), 600);
 
@@ -133,7 +135,7 @@ class IamAuthClientTest {
     @Test
     void projectKey_withoutCacheSeconds_keepsTheProxyTtl_andCachesTheKeyId() {
         MutableClock clock = new MutableClock();
-        IamAuthClient client = new IamAuthClient(WebClient.builder(), mockWebServer.url("/").toString(), 300, 1000, clock);
+        IamAuthClient client = new IamAuthClient(WebClient.builder(), mockWebServer.url("/").toString(), 300, 1000, clock, SECRET);
         UUID keyId = UUID.randomUUID();
         enqueueValid(UUID.randomUUID(), keyId, null);
 
@@ -221,24 +223,45 @@ class IamAuthClientTest {
     }
 
     @Test
-    void sendsTheInternalSecretHeaderWhenConfigured() throws InterruptedException {
-        IamAuthClient withSecret = new IamAuthClient(WebClient.builder(), mockWebServer.url("/").toString(), 300, 1000,
-                java.time.Clock.systemUTC(), "shared-secret");
-        mockWebServer.enqueue(new MockResponse().setHeader("Content-Type", "application/json").setResponseCode(401)
-                .setBody("{\"valid\": false}"));
-
-        StepVerifier.create(withSecret.validateApiKey("hlm_live_any")).verifyComplete();
-
-        assertEquals("shared-secret", mockWebServer.takeRequest().getHeader("X-Internal-Secret"));
-    }
-
-    @Test
-    void sendsNoInternalSecretHeaderWhenNotConfigured() throws InterruptedException {
+    void sendsTheInternalSecretHeaderOnEveryValidation() throws InterruptedException {
         mockWebServer.enqueue(new MockResponse().setHeader("Content-Type", "application/json").setResponseCode(401)
                 .setBody("{\"valid\": false}"));
 
         StepVerifier.create(iamAuthClient.validateApiKey("hlm_live_any")).verifyComplete();
 
-        org.junit.jupiter.api.Assertions.assertNull(mockWebServer.takeRequest().getHeader("X-Internal-Secret"));
+        assertEquals(SECRET, mockWebServer.takeRequest().getHeader("X-Internal-Secret"));
+    }
+
+    @Test
+    void refusesToStartWithoutTheInternalSecret() {
+        String url = mockWebServer.url("/").toString();
+        for (String blank : new String[] {null, "", "   "}) {
+            IllegalStateException failure = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                    () -> new IamAuthClient(WebClient.builder(), url, 300, 1000, blank));
+            org.junit.jupiter.api.Assertions.assertTrue(failure.getMessage().contains("IAM_INTERNAL_SECRET"));
+        }
+    }
+
+    @Test
+    void noLogLineHoldsTheInternalSecret() {
+        ch.qos.logback.classic.Logger logger =
+                (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(IamAuthClient.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> logs =
+                new ch.qos.logback.core.read.ListAppender<>();
+        logs.start();
+        logger.addAppender(logs);
+        try {
+            // A refused call (hlm-iam answers 401) and a failed call (500) both log.
+            mockWebServer.enqueue(new MockResponse().setResponseCode(401));
+            mockWebServer.enqueue(new MockResponse().setResponseCode(500));
+            StepVerifier.create(iamAuthClient.validateApiKey("hlm_live_one")).verifyComplete();
+            StepVerifier.create(iamAuthClient.validateApiKey("hlm_live_two")).verifyComplete();
+        } finally {
+            logger.detachAppender(logs);
+        }
+        org.junit.jupiter.api.Assertions.assertFalse(logs.list.isEmpty(), "the failures are logged");
+        for (ch.qos.logback.classic.spi.ILoggingEvent event : logs.list) {
+            org.junit.jupiter.api.Assertions.assertFalse(event.getFormattedMessage().contains(SECRET));
+        }
     }
 }
