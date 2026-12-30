@@ -48,6 +48,7 @@ class IamGatewayRouteTest {
     @DynamicPropertySource
     static void configureProperties(DynamicPropertyRegistry registry) {
         registry.add("proxy.iam.url", () -> mockIamServer.url("/").toString());
+        registry.add("proxy.iam.internal-secret", () -> "test-internal-secret-0123456789abcdef");
     }
 
     @BeforeEach
